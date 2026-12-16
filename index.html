@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#f4efe6" />
+  <meta name="description" content="随声是一款支持 AI 语音跟随、横竖屏和镜像显示的手机提词器，支持 iPhone 与安卓，长稿可离线使用。" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="随声提词器" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./assets/icon-180.png" />
+  <link rel="stylesheet" href="./styles.css" />
+  <title>随声 · AI 跟随提词器</title>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="site-header">
+      <a class="brand" href="#" aria-label="随声首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span><strong>随声</strong><small>AI 跟随提词器</small></span>
+      </a>
+      <div class="header-actions">
+        <span id="netBadge" class="net-badge"><i></i><span>可在离线使用</span></span>
+        <button id="installBtn" class="button button-ghost install-button" type="button" hidden>安装到手机</button>
+      </div>
+    </header>
+
+    <main class="studio">
+      <section class="intro" aria-labelledby="heroTitle">
+        <div class="eyebrow"><span></span> SPEAK FREELY</div>
+        <h1 id="heroTitle">你只管说，<br /><em>稿子自己跟。</em></h1>
+        <p>声音停，文字就停。为口播、演讲、直播和课堂准备的 AI 提词器，横屏、竖屏都能稳稳跟上。</p>
+        <div class="intro-points" aria-label="产品特点">
+          <span><b>3000+</b> 字长稿轻松装下</span>
+          <span><b>2 种</b> 跟随方式，离线也能滚动</span>
+          <span><b>0 安装</b> iPhone / 安卓浏览器即开</span>
+        </div>
+      </section>
+
+      <section class="editor-card" aria-labelledby="editorTitle">
+        <div class="card-heading">
+          <div>
+            <span class="section-no">01</span>
+            <h2 id="editorTitle">放入你的演讲稿</h2>
+          </div>
+          <div class="editor-tools">
+            <button id="sampleBtn" class="text-button" type="button">载入示例稿</button>
+            <span class="tool-divider"></span>
+            <label class="text-button file-button" for="fileInput">导入 TXT</label>
+            <input id="fileInput" type="file" accept=".txt,text/plain" hidden />
+            <span class="tool-divider"></span>
+            <button id="clearBtn" class="text-button" type="button">清空</button>
+          </div>
+        </div>
+
+        <div class="paper-editor">
+          <textarea id="scriptInput" aria-label="演讲稿内容" spellcheck="false" placeholder="在这里粘贴或输入你的演讲稿……"></textarea>
+          <div class="paper-footer">
+            <div class="word-stat"><strong id="charCount">0</strong><span>字</span></div>
+            <div class="word-stat"><strong id="durationEstimate">0 分钟</strong><span>预计时长</span></div>
+            <div class="word-stat"><strong id="paraCount">0 段</strong><span>稿件结构</span></div>
+            <span id="saveState" class="save-state">已自动保存</span>
+          </div>
+        </div>
+
+        <div class="editor-bottom">
+          <div class="quick-facts">
+            <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 8v8M19 8v8M8.5 5.5v13M15.5 5.5v13"/></svg>语音自适应跟随</span>
+            <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z"/></svg>本地保存，不上传稿件</span>
+            <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l3 3v15H5V3h3M9 3v5h6V3M8 13h8M8 17h6"/></svg>支持 50,000 字长稿</span>
+          </div>
+          <div class="start-wrap">
+            <button id="startBtn" class="start-button" type="button">
+              <span class="start-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span>
+              <span><strong>开始提词</strong><small>进入横竖屏自适应舞台</small></span>
+              <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M14 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="how-card" aria-labelledby="howTitle">
+        <div class="how-visual" aria-hidden="true">
+          <span class="sound-ring ring-one"></span>
+          <span class="sound-ring ring-two"></span>
+          <div class="mic-orb"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></div>
+          <div class="float-line line-a">你只管开口</div>
+          <div class="float-line line-b">下一句，已在眼前</div>
+        </div>
+        <div class="how-copy">
+          <span class="section-no">02</span>
+          <h2 id="howTitle">像真的有人在旁边帮你翻稿</h2>
+          <ol>
+            <li><b>01</b><span><strong>语音定位</strong>识别你正在念的句子，不受停顿、漏字影响。</span></li>
+            <li><b>02</b><span><strong>顺滑跟随</strong>焦点始终停在视线舒适区，读到哪儿，稿子跟到哪儿。</span></li>
+            <li><b>03</b><span><strong>两种备用方案</strong>麦克风不方便时，一键切换匀速滚动。</span></li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>随声 · 让表达更从容</span>
+      <span>稿件与设置仅保存在当前设备</span>
+    </footer>
+  </div>
+
+  <section id="stage" class="stage" aria-label="提词舞台" aria-hidden="true">
+    <div class="stage-glow stage-glow-a"></div>
+    <div class="stage-glow stage-glow-b"></div>
+
+    <header class="stage-top">
+      <button id="stageBackBtn" class="glass-button icon-button" type="button" aria-label="退出提词">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <div class="stage-status">
+        <span id="modeBadge" class="mode-badge"><i></i><span id="modeBadgeText">等待开始</span></span>
+        <span class="status-divider"></span>
+        <span id="progressText">0%</span>
+      </div>
+      <div class="stage-top-actions">
+        <button id="orientationBtn" class="glass-button icon-button" type="button" aria-label="切换横屏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M8 20h8M12 17v3"/></svg>
+        </button>
+        <button id="fullscreenBtn" class="glass-button icon-button" type="button" aria-label="切换全屏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="focus-rail" aria-hidden="true">
+      <span class="focus-line"></span>
+      <span id="focusHint" class="focus-hint">视线区</span>
+    </div>
+
+    <div id="scriptViewport" class="script-viewport" tabindex="0" aria-label="提词稿件">
+      <div class="script-pad script-pad-top"></div>
+      <article id="scriptArticle" class="script-article"></article>
+      <div class="script-pad script-pad-bottom"></div>
+    </div>
+
+    <div id="countdown" class="countdown" aria-live="assertive" hidden><span></span><small>准备好，马上开始</small></div>
+
+    <div id="permissionCard" class="permission-card" hidden>
+      <div class="permission-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></div>
+      <div><strong>允许使用麦克风</strong><p>随声不会保存录音；语音识别由浏览器的语音服务完成。</p></div>
+      <button id="permissionBtn" class="pill-button" type="button">重新授权</button>
+    </div>
+
+    <div id="teleprompterControls" class="stage-controls">
+      <div class="mode-switch" role="tablist" aria-label="提词模式">
+        <button id="followModeBtn" class="mode-option active" type="button" role="tab" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>AI 跟随</span></button>
+        <button id="manualModeBtn" class="mode-option" type="button" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5zM9 9l6 3-6 3z"/></svg><span>匀速滚动</span></button>
+      </div>
+      <div class="control-row">
+        <button id="fontDownBtn" class="round-control" type="button" aria-label="减小字号"><span>A</span><small>−</small></button>
+        <button id="primaryControlBtn" class="primary-control" type="button" aria-label="开始 AI 跟随">
+          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+          <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="12" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+          <span id="primaryControlText">开始跟随</span>
+        </button>
+        <button id="fontUpBtn" class="round-control" type="button" aria-label="增大字号"><span>A</span><small>+</small></button>
+        <button id="settingsBtn" class="round-control" type="button" aria-label="打开提词设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
+      </div>
+    </div>
+
+    <div id="stageTip" class="stage-tip"><span>点击下方按钮开始，也可以直接手动滚动稿件</span></div>
+  </section>
+
+  <div id="sheetBackdrop" class="sheet-backdrop" hidden></div>
+  <aside id="settingsSheet" class="settings-sheet" aria-labelledby="settingsTitle" aria-hidden="true">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-heading">
+      <div><span class="section-no">CONTROL</span><h2 id="settingsTitle">提词舞台设置</h2></div>
+      <button id="closeSettingsBtn" class="sheet-close" type="button" aria-label="关闭设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+
+    <div class="setting-group theme-setting">
+      <label>舞台配色</label>
+      <div class="theme-options" role="radiogroup" aria-label="舞台配色">
+        <button class="theme-option active" data-theme="midnight" type="button" role="radio" aria-checked="true"><i class="swatch-midnight"></i><span>午夜</span></button>
+        <button class="theme-option" data-theme="cinema" type="button" role="radio" aria-checked="false"><i class="swatch-cinema"></i><span>影院</span></button>
+        <button class="theme-option" data-theme="paper" type="button" role="radio" aria-checked="false"><i class="swatch-paper"></i><span>纸感</span></button>
+      </div>
+    </div>
+
+    <div class="setting-grid">
+      <label class="range-setting"><span>字号 <b id="fontSizeValue">52 px</b></span><input id="fontSizeRange" type="range" min="28" max="104" step="2" value="52" /><i>小<em>大</em></i></label>
+      <label class="range-setting"><span>行距 <b id="lineHeightValue">1.7</b></span><input id="lineHeightRange" type="range" min="1.3" max="2.4" step="0.1" value="1.7" /><i>紧<em>松</em></i></label>
+      <label class="range-setting"><span>跟随强度 <b id="followStrengthValue">标准</b></span><input id="followStrengthRange" type="range" min="1" max="3" step="1" value="2" /><i>稳<em>快</em></i></label>
+      <label class="range-setting"><span>匀速滚动 <b id="scrollSpeedValue">45 px/s</b></span><input id="scrollSpeedRange" type="range" min="20" max="120" step="5" value="45" /><i>慢<em>快</em></i></label>
+      <label class="range-setting"><span>视线位置 <b id="focusPositionValue">38%</b></span><input id="focusPositionRange" type="range" min="24" max="58" step="2" value="38" /><i>上<em>下</em></i></label>
+      <label class="select-setting"><span>识别语言</span><select id="languageSelect"><option value="zh-CN">普通话（简体）</option><option value="yue-Hant-HK">粤语</option><option value="en-US">English (US)</option></select></label>
+      <label class="select-setting"><span>开场倒计时</span><select id="countdownSelect"><option value="3">3 秒</option><option value="0">直接开始</option><option value="5">5 秒</option></select></label>
+    </div>
+
+    <div class="setting-group mirror-setting">
+      <label>镜像显示</label>
+      <div class="toggle-row">
+        <button class="toggle-option" id="mirrorHBtn" type="button" aria-pressed="false"><i></i><span><strong>左右镜像</strong><small>配合分光提词器使用</small></span></button>
+        <button class="toggle-option" id="mirrorVBtn" type="button" aria-pressed="false"><i></i><span><strong>上下镜像</strong><small>配合反光玻璃使用</small></span></button>
+      </div>
+    </div>
+
+    <div class="sheet-footer">
+      <button id="restartBtn" class="sheet-secondary" type="button">回到稿首</button>
+      <button id="doneSettingsBtn" class="sheet-primary" type="button">完成设置</button>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
+
+
