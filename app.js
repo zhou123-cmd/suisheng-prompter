@@ -21,13 +21,14 @@ const elements = {
   lineHeightValue: $('#lineHeightValue'), followStrengthRange: $('#followStrengthRange'), followStrengthValue: $('#followStrengthValue'),
   scrollSpeedRange: $('#scrollSpeedRange'), scrollSpeedValue: $('#scrollSpeedValue'), focusPositionRange: $('#focusPositionRange'),
   focusPositionValue: $('#focusPositionValue'), languageSelect: $('#languageSelect'), countdownSelect: $('#countdownSelect'),
+  voiceEngineSelect: $('#voiceEngineSelect'), voiceDiag: $('#voiceDiag'),
   mirrorHBtn: $('#mirrorHBtn'), mirrorVBtn: $('#mirrorVBtn'), toast: $('#toast')
 };
 
 const defaults = {
   text: DEMO_TEXT, fontSize: 52, lineHeight: 1.7, followStrength: 2, scrollSpeed: 45,
-  focusPosition: 38, language: 'zh-CN', countdown: 3, mirrorH: false, mirrorV: false,
-  theme: 'midnight', progress: 0
+  focusPosition: 38, language: 'zh-CN', countdown: 3, voiceEngine: 'auto',
+  mirrorH: false, mirrorV: false, theme: 'midnight', progress: 0
 };
 
 function readStore(key, fallback) {
@@ -43,6 +44,8 @@ const state = {
   progress: clamp(Number(savedSettings.progress) || 0, 0, 1), progressNorm: 0,
   paragraphs: [], spans: [], fullNorm: '', modelReady: false,
   recognition: null, recognitionWanted: false, recognitionRunning: false,
+  voiceEngineActive: null, srGotResult: false, srWatchdog: 0, diagText: '',
+  vad: { stream: null, ctx: null, analyser: null, source: null, buf: null, active: false, speaking: false, ramp: 0, noiseFloor: 0.015, loudMs: 0, quietMs: 0, calibrateUntil: 0 },
   countdownTimer: 0, raf: 0, lastFrame: 0,
   sleepTimer: 0, saveTimer: 0, installPrompt: null, wakeLock: null,
   session: 0, lastSpeechAt: 0
@@ -104,6 +107,7 @@ function applySettings({ rebuild = false } = {}) {
   s.scrollSpeed = clamp(Number(s.scrollSpeed) || 45, 20, 120);
   s.focusPosition = clamp(Number(s.focusPosition) || 38, 24, 58);
   s.countdown = [0, 3, 5].includes(Number(s.countdown)) ? Number(s.countdown) : 3;
+  if (!['auto', 'sr', 'vad'].includes(s.voiceEngine)) s.voiceEngine = 'auto';
   const stageStyle = elements.stage.style;
   stageStyle.setProperty('--script-font', `${s.fontSize}px`);
   stageStyle.setProperty('--script-leading', s.lineHeight);
@@ -123,6 +127,7 @@ function applySettings({ rebuild = false } = {}) {
   elements.focusPositionValue.textContent = `${s.focusPosition}%`;
   elements.languageSelect.value = s.language;
   elements.countdownSelect.value = String(s.countdown);
+  if (elements.voiceEngineSelect) elements.voiceEngineSelect.value = s.voiceEngine;
   elements.mirrorHBtn.setAttribute('aria-pressed', String(!!s.mirrorH));
   elements.mirrorVBtn.setAttribute('aria-pressed', String(!!s.mirrorV));
   $$('.theme-option').forEach(btn => {
@@ -384,24 +389,35 @@ function configureRecognition() {
     requestWakeLock();
   };
   recognition.onresult = event => {
+    if (!elements.countdown.hidden) return; // still counting down
+    state.srGotResult = true;
+    clearSrWatchdog();
     const results = event.results;
     let transcript = '';
     const start = Math.max(0, results.length - 3);
     for (let i = start; i < results.length; i++) transcript += results[i][0]?.transcript || '';
     // Combining the tail covers both cumulative and current-result mobile engines.
     if (matchSpokenTranscript(transcript) && state.progress >= 0.999) finishAtEnd();
+    if (transcript) setDiag(`语音识别正常：${transcript.slice(-12)}`);
   };
   recognition.onerror = event => {
     state.recognitionRunning = false;
-    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+    if (event.error === 'not-allowed') {
       pauseSpeaking(false);
       elements.permissionCard.hidden = false;
+      setDiag('麦克风权限被拒绝');
       showToast('需要麦克风权限才能使用 AI 跟随', 3500);
-    } else if (event.error === 'network') {
-      pauseSpeaking(false);
-      showToast('语音服务暂不可用，已可使用匀速滚动', 3500);
-      setMode('manual');
+    } else if (event.error === 'network' || event.error === 'service-not-allowed' || event.error === 'audio-capture' || event.error === 'language-not-supported') {
+      if (state.settings.voiceEngine === 'auto' && state.running) {
+        fallbackToVad(event.error);
+      } else {
+        pauseSpeaking(false);
+        setDiag(`语音识别不可用：${event.error}`);
+        showToast('语音服务暂不可用，可改用音量跟随或匀速滚动', 3500);
+        setMode('manual');
+      }
     } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+      setDiag(`语音识别中断：${event.error}`);
       showToast('语音识别暂时中断，正在重连…');
     }
   };
@@ -419,28 +435,66 @@ function configureRecognition() {
   return recognition;
 }
 
+function setDiag(text) {
+  state.diagText = text;
+  if (elements.voiceDiag) elements.voiceDiag.textContent = `最近状态：${text}`;
+}
+
+function clearSrWatchdog() { clearTimeout(state.srWatchdog); state.srWatchdog = 0; }
+
+/* Auto mode watchdog: some Android browsers report the speech service as
+   started but never return a result (e.g. Google speech servers unreachable).
+   Fall back to local volume following instead of hanging in "following". */
+function armSrWatchdog() {
+  clearSrWatchdog();
+  if (state.settings.voiceEngine !== 'auto' || state.voiceEngineActive !== 'sr' || state.srGotResult) return;
+  state.srWatchdog = setTimeout(() => {
+    if (state.voiceEngineActive === 'sr' && state.running && state.mode === 'follow' && !state.srGotResult) {
+      fallbackToVad('6 秒无识别结果');
+    }
+  }, 6000);
+}
+
+function fallbackToVad(reason) {
+  clearSrWatchdog();
+  state.session += 1;
+  stopRecognition();
+  state.voiceEngineActive = null;
+  state.following = false;
+  state.vadLaunchNote = `语音识别不可用（${reason}）→ 已自动切换为音量跟随`;
+  setDiag(state.vadLaunchNote);
+  showToast('语音识别无响应，已自动切换为音量跟随', 4200);
+  startVad();
+}
+
 function startRecognition() {
   const recognition = configureRecognition();
   if (!recognition) {
+    if (state.settings.voiceEngine === 'auto') { startVad(); return; }
     setMode('manual');
-    showToast('此浏览器不支持语音跟随，已切换到匀速滚动', 3600);
+    showToast('此浏览器不支持语音识别，已切换到匀速滚动', 3600);
     beginRunning();
     return;
   }
-  state.session += 1;
   state.recognitionWanted = true;
+  state.recognitionRunning = false;
+  state.srGotResult = false;
   recognition.lang = state.settings.language;
+  setDiag('语音识别启动中…');
   try {
     recognition.start();
     state.recognitionRunning = true;
+    state.voiceEngineActive = 'sr';
   } catch (error) {
-    if (String(error).includes('already started')) { state.recognitionRunning = true; return; }
+    if (String(error).includes('already started')) { state.recognitionRunning = true; state.voiceEngineActive = 'sr'; return; }
     state.recognitionWanted = false; state.running = false; updateControls();
+    setDiag('语音识别启动失败');
     showToast('无法启动麦克风，请检查浏览器权限', 3500);
   }
 }
 
 function stopRecognition() {
+  clearSrWatchdog();
   state.recognitionWanted = false;
   clearTimeout(state.countdownTimer);
   elements.countdown.hidden = true;
@@ -449,11 +503,138 @@ function stopRecognition() {
   state.following = false;
 }
 
-function runCountdown(seconds) {
-  clearTimeout(state.countdownTimer);
-  if (!seconds) { startRecognition(); return; }
-  state.session += 1;
+/* Local volume following (VAD): works without any speech service, only needs
+   the microphone. Scrolling advances while the speaker's voice is detected and
+   eases to a stop on pauses. */
+function stopVad() {
+  const v = state.vad;
+  if (v.stream) { try { v.stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ } }
+  if (v.ctx) { try { v.ctx.close().catch(() => {}); } catch { /* ignore */ } }
+  v.stream = v.ctx = v.analyser = v.source = v.buf = null;
+  v.active = false; v.speaking = false; v.ramp = 0; v.loudMs = 0; v.quietMs = 0;
+  if (state.voiceEngineActive === 'vad') state.voiceEngineActive = null;
+  state.following = false;
+}
+
+async function startVad() {
+  if (state.vad.active) return;
   const session = state.session;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setDiag('浏览器不支持麦克风采集');
+    showToast('此浏览器无法使用麦克风，已切换到匀速滚动', 3600);
+    setMode('manual'); beginRunning();
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    showToast('此浏览器无法使用音频分析，已切换到匀速滚动', 3600);
+    setMode('manual'); beginRunning();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (session !== state.session || !state.running || !state.stageOpen || state.mode !== 'follow') {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended' && ctx.resume) { try { await ctx.resume(); } catch { /* ignore */ } }
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.5;
+    source.connect(analyser);
+    Object.assign(state.vad, {
+      stream, ctx, analyser, source, buf: new Float32Array(analyser.fftSize),
+      active: true, speaking: false, ramp: 0, noiseFloor: 0.015, loudMs: 0, quietMs: 0,
+      calibrateUntil: performance.now() + 350
+    });
+    state.voiceEngineActive = 'vad';
+    state.following = true;
+    state.running = true;
+    elements.permissionCard.hidden = true;
+    setDiag(state.vadLaunchNote || '音量跟随已启动，等待声音');
+    state.vadLaunchNote = '';
+    updateControls();
+    wakeControls();
+    requestWakeLock();
+  } catch (error) {
+    if (session !== state.session) return;
+    state.voiceEngineActive = null; state.following = false;
+    if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) {
+      state.running = false;
+      elements.permissionCard.hidden = false;
+      setDiag('麦克风权限被拒绝');
+      showToast('需要麦克风权限才能使用音量跟随', 3600);
+    } else {
+      setDiag('麦克风不可用：' + (error && error.name || 'unknown'));
+      showToast('麦克风不可用，已切换到匀速滚动', 3600);
+      setMode('manual'); beginRunning();
+    }
+    updateControls();
+  }
+}
+
+function vadTick(dt) {
+  const v = state.vad;
+  if (!v.active || !v.analyser || !v.buf) return;
+  if (v.analyser.getFloatTimeDomainData) {
+    v.analyser.getFloatTimeDomainData(v.buf);
+  } else {
+    const bytes = new Uint8Array(v.buf.length);
+    v.analyser.getByteTimeDomainData(bytes);
+    for (let i = 0; i < bytes.length; i++) v.buf[i] = (bytes[i] - 128) / 128;
+  }
+  let sum = 0;
+  for (let i = 0; i < v.buf.length; i++) sum += v.buf[i] * v.buf[i];
+  const rms = Math.sqrt(sum / v.buf.length);
+  const now = performance.now();
+  if (now < v.calibrateUntil) {
+    if (rms < v.noiseFloor) v.noiseFloor = Math.max(0.003, rms);
+    v.speaking = false; v.loudMs = 0; v.quietMs = 0; v.ramp = 0;
+    return;
+  }
+  // Adapt the noise floor: quickly toward quieter frames, slowly upward.
+  if (rms < v.noiseFloor) v.noiseFloor += (rms - v.noiseFloor) * 0.08;
+  else v.noiseFloor += (rms - v.noiseFloor) * 0.0007;
+  v.noiseFloor = clamp(v.noiseFloor, 0.003, 0.06);
+  const threshold = Math.max(0.012, v.noiseFloor * 2.4);
+  if (rms > threshold) { v.loudMs += dt; v.quietMs = 0; } else { v.quietMs += dt; v.loudMs = 0; }
+  let changed = false;
+  if (!v.speaking && v.loudMs >= 60) { v.speaking = true; changed = true; }
+  else if (v.speaking && v.quietMs >= 420) { v.speaking = false; changed = true; }
+  const target = (v.speaking && elements.countdown.hidden) ? 1 : 0;
+  const tau = target > v.ramp ? 120 : 240;
+  v.ramp += (target - v.ramp) * (1 - Math.exp(-dt / tau));
+  if (v.ramp < 0.005) v.ramp = 0;
+  if (changed) {
+    setDiag(v.speaking ? '音量跟随：检测到说话' : '音量跟随：等待声音');
+    updateControls();
+    wakeControls();
+  }
+}
+
+function startFollowEngine() {
+  const pref = state.settings.voiceEngine;
+  if (pref === 'vad') { setDiag('使用音量跟随'); startVad(); return; }
+  if (!SpeechRecognitionCtor) {
+    if (pref === 'sr') {
+      setMode('manual');
+      showToast('此浏览器不支持语音识别，已切换到匀速滚动', 3600);
+      beginRunning();
+      return;
+    }
+    setDiag('浏览器不支持语音识别 → 音量跟随');
+    showToast('此浏览器不支持语音识别，已切换为音量跟随', 3600);
+    startVad();
+    return;
+  }
+  startRecognition();
+  if (pref === 'auto' && elements.countdown.hidden) armSrWatchdog();
+}
+
+function showCountdown(seconds, session) {
+  clearTimeout(state.countdownTimer);
   elements.countdown.hidden = false;
   let remaining = seconds;
   const countEl = $('span', elements.countdown);
@@ -465,7 +646,12 @@ function runCountdown(seconds) {
   const tick = () => {
     if (session !== state.session) return;
     remaining -= 1;
-    if (remaining <= 0) { elements.countdown.hidden = true; startRecognition(); return; }
+    if (remaining <= 0) {
+      elements.countdown.hidden = true;
+      updateControls();
+      if (state.settings.voiceEngine === 'auto' && state.voiceEngineActive === 'sr' && !state.srGotResult) armSrWatchdog();
+      return;
+    }
     render();
     state.countdownTimer = setTimeout(tick, 1000);
   };
@@ -487,24 +673,27 @@ function beginRunning() {
 function startOrResume() {
   if (state.running || elements.countdown.hidden === false) return;
   if (state.mode === 'manual') { beginRunning(); return; }
-  if (!SpeechRecognitionCtor) {
-    setMode('manual');
-    showToast('此浏览器不支持语音跟随，已切换到匀速滚动', 3600);
-    beginRunning();
-    return;
-  }
   elements.permissionCard.hidden = true;
   state.running = true;
+  state.voiceEngineActive = null;
   updateControls();
   elements.stageTip.classList.add('tip-hidden');
   elements.stageTip.hidden = true;
-  runCountdown(state.settings.countdown);
+  state.session += 1;
+  const session = state.session;
+  if (state.settings.countdown > 0) showCountdown(state.settings.countdown, session);
+  // Start the engine synchronously inside the tap/click gesture: iOS Safari
+  // requires a user gesture for speech recognition and audio capture.
+  startFollowEngine();
 }
 
 function pauseSpeaking(releaseLock = true) {
   state.session += 1;
   state.running = false;
+  clearSrWatchdog();
   stopRecognition();
+  stopVad();
+  state.voiceEngineActive = null;
   updateControls();
   elements.countdown.hidden = true;
   elements.stageTip.hidden = false;
@@ -545,15 +734,25 @@ function updateControls() {
   elements.followModeBtn.setAttribute('aria-selected', String(follow));
   elements.manualModeBtn.setAttribute('aria-selected', String(!follow));
   const btn = elements.primaryControlBtn;
-  btn.classList.toggle('running', state.running && !follow);
+  const vadMode = follow && state.voiceEngineActive === 'vad';
+  const vadSpeaking = vadMode && state.vad.speaking;
+  btn.classList.toggle('running', state.running && (!follow || vadMode));
   btn.classList.toggle('following', state.running && follow);
-  if (state.running) elements.primaryControlText.textContent = follow ? (state.following ? '正在跟随 · 暂停' : '正在聆听…') : '暂停滚动';
+  if (state.running) {
+    if (!follow) elements.primaryControlText.textContent = '暂停滚动';
+    else if (vadMode) elements.primaryControlText.textContent = vadSpeaking ? '正在跟随 · 暂停' : '等待声音 · 暂停';
+    else elements.primaryControlText.textContent = state.following ? '正在跟随 · 暂停' : '正在聆听…';
+  }
   else if (!elements.countdown.hidden) elements.primaryControlText.textContent = '准备开始…';
   else if (follow) elements.primaryControlText.textContent = state.progress >= 0.998 ? '重新开始' : (state.progress > 0.002 ? '继续跟随' : '开始跟随');
   else elements.primaryControlText.textContent = state.progress >= 0.998 ? '重新开始' : (state.progress > 0.002 ? '继续滚动' : '开始滚动');
   elements.modeBadge.classList.toggle('listening', state.running);
   elements.modeBadge.classList.toggle('manual', !follow);
-  if (state.running) elements.modeBadgeText.textContent = follow ? (state.following ? 'AI 正在跟随' : '正在启动语音') : '匀速滚动中';
+  if (state.running) {
+    if (!follow) elements.modeBadgeText.textContent = '匀速滚动中';
+    else if (vadMode) elements.modeBadgeText.textContent = vadSpeaking ? '音量跟随中' : '正在聆听';
+    else elements.modeBadgeText.textContent = state.following ? 'AI 正在跟随' : '正在启动语音';
+  }
   else elements.modeBadgeText.textContent = state.progress >= 0.998 ? '已到稿末' : '已暂停';
   updateStageStatus();
 }
@@ -580,6 +779,14 @@ function animationFrame(now) {
       viewport.scrollTop = before + state.settings.scrollSpeed * dt / 1000;
       updateProgressFromScroll();
       if (viewport.scrollTop === before && state.progress >= 0.995) finishAtEnd();
+    } else if (state.voiceEngineActive === 'vad') {
+      vadTick(dt);
+      if (state.vad.ramp > 0.001) {
+        const before = viewport.scrollTop;
+        viewport.scrollTop = before + state.settings.scrollSpeed * state.vad.ramp * dt / 1000;
+        updateProgressFromScroll();
+        if (viewport.scrollTop === before && state.progress >= 0.995) finishAtEnd();
+      }
     } else if (state.following && state.modelReady) {
       const target = targetScrollForProgress(state.progressNorm);
       const difference = target - viewport.scrollTop;
@@ -733,6 +940,7 @@ elements.focusPositionRange.addEventListener('input', event => { state.settings.
 }));
 elements.languageSelect.addEventListener('change', event => { state.settings.language = event.target.value; applySettings(); });
 elements.countdownSelect.addEventListener('change', event => { state.settings.countdown = Number(event.target.value); applySettings(); });
+if (elements.voiceEngineSelect) elements.voiceEngineSelect.addEventListener('change', event => { state.settings.voiceEngine = event.target.value; applySettings(); });
 elements.mirrorHBtn.addEventListener('click', () => { state.settings.mirrorH = !state.settings.mirrorH; applySettings(); });
 elements.mirrorVBtn.addEventListener('click', () => { state.settings.mirrorV = !state.settings.mirrorV; applySettings(); });
 $$('.theme-option').forEach(button => button.addEventListener('click', () => { state.settings.theme = button.dataset.theme; applySettings(); }));
