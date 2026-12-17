@@ -450,9 +450,9 @@ function armSrWatchdog() {
   if (state.settings.voiceEngine !== 'auto' || state.voiceEngineActive !== 'sr' || state.srGotResult) return;
   state.srWatchdog = setTimeout(() => {
     if (state.voiceEngineActive === 'sr' && state.running && state.mode === 'follow' && !state.srGotResult) {
-      fallbackToVad('6 秒无识别结果');
+      fallbackToVad('4.5 秒无识别结果');
     }
-  }, 6000);
+  }, 4500);
 }
 
 function fallbackToVad(reason) {
