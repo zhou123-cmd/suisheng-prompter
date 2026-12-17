@@ -1,4 +1,4 @@
-const CACHE_NAME = 'suisheng-prompter-v2';
+const CACHE_NAME = 'suisheng-prompter-v3';
 const APP_SHELL = [
   './', './index.html', './styles.css', './app.js', './demo-text.js',
   './manifest.webmanifest', './assets/icon.svg', './assets/icon-180.png',
