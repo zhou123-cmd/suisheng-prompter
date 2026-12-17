@@ -21,9 +21,14 @@ const elements = {
   lineHeightValue: $('#lineHeightValue'), followStrengthRange: $('#followStrengthRange'), followStrengthValue: $('#followStrengthValue'),
   scrollSpeedRange: $('#scrollSpeedRange'), scrollSpeedValue: $('#scrollSpeedValue'), focusPositionRange: $('#focusPositionRange'),
   focusPositionValue: $('#focusPositionValue'), languageSelect: $('#languageSelect'), countdownSelect: $('#countdownSelect'),
-  voiceEngineSelect: $('#voiceEngineSelect'), voiceDiag: $('#voiceDiag'),
+  voiceEngineSelect: $('#voiceEngineSelect'), voiceDiag: $('#voiceDiag'), cloudKeyInput: $('#cloudKeyInput'),
   mirrorHBtn: $('#mirrorHBtn'), mirrorVBtn: $('#mirrorVBtn'), toast: $('#toast')
 };
+
+const CLOUD_ASR_URL = 'https://api.xiaomimimo.com/v1/chat/completions';
+const CLOUD_ASR_MODEL = 'mimo-v2.5-asr';
+const CLOUD_CHUNK_SECONDS = 1.4;
+const CLOUD_OVERLAP_SECONDS = 0.3;
 
 const defaults = {
   text: DEMO_TEXT, fontSize: 52, lineHeight: 1.7, followStrength: 2, scrollSpeed: 45,
@@ -46,6 +51,9 @@ const state = {
   recognition: null, recognitionWanted: false, recognitionRunning: false,
   voiceEngineActive: null, srGotResult: false, srWatchdog: 0, diagText: '',
   vad: { stream: null, ctx: null, analyser: null, source: null, buf: null, active: false, speaking: false, ramp: 0, noiseFloor: 0.015, loudMs: 0, quietMs: 0, calibrateUntil: 0 },
+  cloudKey: (() => { try { return localStorage.getItem('suisheng.cloud.key.v1') || ''; } catch { return ''; } })(),
+  cloud: { active: false, runId: 0, stream: null, ctx: null, source: null, processor: null, raw: [], rawLen: 0, inflight: false, queue: [], failCount: 0, overlap: null, sampleRate: 0 },
+  cloudLaunchNote: '',
   countdownTimer: 0, raf: 0, lastFrame: 0,
   sleepTimer: 0, saveTimer: 0, installPrompt: null, wakeLock: null,
   session: 0, lastSpeechAt: 0
@@ -107,7 +115,7 @@ function applySettings({ rebuild = false } = {}) {
   s.scrollSpeed = clamp(Number(s.scrollSpeed) || 45, 20, 120);
   s.focusPosition = clamp(Number(s.focusPosition) || 38, 24, 58);
   s.countdown = [0, 3, 5].includes(Number(s.countdown)) ? Number(s.countdown) : 3;
-  if (!['auto', 'sr', 'vad'].includes(s.voiceEngine)) s.voiceEngine = 'auto';
+  if (!['auto', 'sr', 'vad', 'cloud'].includes(s.voiceEngine)) s.voiceEngine = 'auto';
   const stageStyle = elements.stage.style;
   stageStyle.setProperty('--script-font', `${s.fontSize}px`);
   stageStyle.setProperty('--script-leading', s.lineHeight);
@@ -128,6 +136,7 @@ function applySettings({ rebuild = false } = {}) {
   elements.languageSelect.value = s.language;
   elements.countdownSelect.value = String(s.countdown);
   if (elements.voiceEngineSelect) elements.voiceEngineSelect.value = s.voiceEngine;
+  if (elements.cloudKeyInput) elements.cloudKeyInput.value = state.cloudKey || '';
   elements.mirrorHBtn.setAttribute('aria-pressed', String(!!s.mirrorH));
   elements.mirrorVBtn.setAttribute('aria-pressed', String(!!s.mirrorV));
   $$('.theme-option').forEach(btn => {
@@ -409,7 +418,7 @@ function configureRecognition() {
       showToast('需要麦克风权限才能使用 AI 跟随', 3500);
     } else if (event.error === 'network' || event.error === 'service-not-allowed' || event.error === 'audio-capture' || event.error === 'language-not-supported') {
       if (state.settings.voiceEngine === 'auto' && state.running) {
-        fallbackToVad(event.error);
+        fallbackFromSr(event.error);
       } else {
         pauseSpeaking(false);
         setDiag(`语音识别不可用：${event.error}`);
@@ -450,21 +459,28 @@ function armSrWatchdog() {
   if (state.settings.voiceEngine !== 'auto' || state.voiceEngineActive !== 'sr' || state.srGotResult) return;
   state.srWatchdog = setTimeout(() => {
     if (state.voiceEngineActive === 'sr' && state.running && state.mode === 'follow' && !state.srGotResult) {
-      fallbackToVad('4.5 秒无识别结果');
+      fallbackFromSr('4.5 秒无识别结果');
     }
   }, 4500);
 }
 
-function fallbackToVad(reason) {
+function fallbackFromSr(reason) {
   clearSrWatchdog();
   state.session += 1;
   stopRecognition();
   state.voiceEngineActive = null;
   state.following = false;
-  state.vadLaunchNote = `语音识别不可用（${reason}）→ 已自动切换为音量跟随`;
-  setDiag(state.vadLaunchNote);
-  showToast('语音识别无响应，已自动切换为音量跟随', 4200);
-  startVad();
+  if ((state.cloudKey || '').trim()) {
+    state.cloudLaunchNote = `浏览器语音识别不可用（${reason}）→ 已切换为云端语音识别`;
+    setDiag(state.cloudLaunchNote);
+    showToast('浏览器语音识别不可用，已切换为云端语音识别', 4200);
+    startCloud();
+  } else {
+    state.vadLaunchNote = `语音识别不可用（${reason}）→ 已自动切换为音量跟随`;
+    setDiag(state.vadLaunchNote);
+    showToast('语音识别无响应，已自动切换为音量跟随', 4200);
+    startVad();
+  }
 }
 
 function startRecognition() {
@@ -614,14 +630,237 @@ function vadTick(dt) {
   }
 }
 
+/* Cloud speech recognition (Xiaomi MiMo ASR): records short PCM chunks in the
+   browser, uploads them as WAV over HTTPS, and feeds the recognized text into
+   the same transcript matcher used by the browser speech engine. Works in
+   mainland China where Google's speech service is unreachable. */
+function mergeFloat32(list, total) {
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const part of list) { out.set(part, offset); offset += part.length; }
+  return out;
+}
+
+function resampleTo16k(input, sampleRate) {
+  const outLen = Math.floor(input.length * 16000 / sampleRate);
+  const out = new Int16Array(outLen);
+  const ratio = sampleRate / 16000;
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let j = start; j < end; j++) acc += input[j];
+    const v = acc / (end - start);
+    out[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+  }
+  return out;
+}
+
+function concatPcm16(a, b) {
+  if (!a) return b;
+  const out = new Int16Array(a.length + b.length);
+  out.set(a, 0); out.set(b, a.length);
+  return out;
+}
+
+function pcm16Rms(pcm) {
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = pcm[i] / 32768; sum += v * v; }
+  return Math.sqrt(sum / Math.max(1, pcm.length));
+}
+
+function encodeWav16k(pcm) {
+  const dataLen = pcm.length * 2;
+  const buf = new ArrayBuffer(44 + dataLen);
+  const dv = new DataView(buf);
+  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); dv.setUint32(4, 36 + dataLen, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  writeStr(36, 'data'); dv.setUint32(40, dataLen, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Uint8Array(buf);
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  return btoa(binary);
+}
+
+function stopCloud() {
+  const c = state.cloud;
+  c.runId += 1;
+  if (c.processor) { try { c.processor.onaudioprocess = null; c.processor.disconnect(); } catch { /* ignore */ } }
+  if (c.source) { try { c.source.disconnect(); } catch { /* ignore */ } }
+  if (c.stream) { try { c.stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ } }
+  if (c.ctx) { try { c.ctx.close().catch(() => {}); } catch { /* ignore */ } }
+  c.processor = c.source = c.stream = c.ctx = null;
+  c.active = false; c.raw = []; c.rawLen = 0; c.inflight = false; c.queue = []; c.failCount = 0; c.overlap = null;
+  if (state.voiceEngineActive === 'cloud') state.voiceEngineActive = null;
+  state.following = false;
+}
+
+function cloudFailHard(reason) {
+  if (!state.cloud.active) return;
+  state.session += 1;
+  stopCloud();
+  state.voiceEngineActive = null;
+  state.vadLaunchNote = `云端识别不可用（${reason}）→ 已自动切换为音量跟随`;
+  setDiag(state.vadLaunchNote);
+  showToast('云端语音识别不可用，已切换为音量跟随', 4200);
+  startVad();
+}
+
+async function pumpCloudQueue() {
+  const c = state.cloud;
+  if (c.inflight || !c.queue.length || !c.active) return;
+  const runId = c.runId;
+  const session = state.session;
+  const pcm = c.queue.shift();
+  c.inflight = true;
+  try {
+    const body = {
+      model: CLOUD_ASR_MODEL,
+      messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'data:audio/wav;base64,' + bytesToBase64(encodeWav16k(pcm)) } }] }]
+    };
+    const res = await fetch(CLOUD_ASR_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (state.cloudKey || '').trim() },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      const status = res.status;
+      if (status === 401 || status === 403) { if (c.runId === runId) cloudFailHard('API Key 无效或无权限'); return; }
+      throw new Error('HTTP ' + status);
+    }
+    const data = await res.json();
+    if (c.runId !== runId || !c.active) return;
+    c.failCount = 0;
+    const text = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (text && session === state.session && state.running) {
+      setDiag(`云端识别：${text.slice(-14)}`);
+      if (matchSpokenTranscript(text) && state.progress >= 0.999) finishAtEnd();
+    }
+  } catch (error) {
+    if (c.runId !== runId || !c.active) return;
+    c.failCount += 1;
+    setDiag(`云端识别重试中（${error && error.message || '网络错误'}）`);
+    if (c.failCount >= 3) { cloudFailHard('网络错误'); return; }
+  } finally {
+    if (c.runId === runId) {
+      c.inflight = false;
+      if (c.active && c.queue.length) setTimeout(pumpCloudQueue, 0);
+    }
+  }
+}
+
+function handleCloudAudio(input) {
+  const c = state.cloud;
+  if (!c.active || !c.sampleRate) return;
+  const copy = new Float32Array(input.length);
+  copy.set(input);
+  c.raw.push(copy);
+  c.rawLen += copy.length;
+  const need = Math.floor(c.sampleRate * CLOUD_CHUNK_SECONDS);
+  if (c.rawLen < need) return;
+  const floats = mergeFloat32(c.raw, c.rawLen);
+  c.raw = []; c.rawLen = 0;
+  const pcm = resampleTo16k(floats, c.sampleRate);
+  const withOverlap = concatPcm16(c.overlap, pcm);
+  c.overlap = pcm.slice(Math.max(0, pcm.length - Math.floor(16000 * CLOUD_OVERLAP_SECONDS)));
+  // Skip near-silent chunks to save requests and avoid hallucinated text.
+  if (pcm16Rms(pcm) < 0.008) return;
+  if (elements.countdown.hidden === false) return; // still counting down
+  c.queue.push(withOverlap);
+  if (c.queue.length > 3) c.queue.shift();
+  pumpCloudQueue();
+}
+
+async function startCloud() {
+  if (state.cloud.active) return;
+  const session = state.session;
+  const key = (state.cloudKey || '').trim();
+  if (!key) {
+    setDiag('未配置云端识别 API Key');
+    showToast('请先在设置中填入云端识别 API Key，已切换为音量跟随', 4200);
+    state.vadLaunchNote = '未配置云端识别 API Key → 音量跟随';
+    startVad();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    fallbackFromCloud('浏览器不支持麦克风采集'); return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) { fallbackFromCloud('浏览器不支持音频处理'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (session !== state.session || !state.running || !state.stageOpen || state.mode !== 'follow') {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended' && ctx.resume) { try { await ctx.resume(); } catch { /* ignore */ } }
+    const source = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const c = state.cloud;
+    c.runId += 1;
+    Object.assign(c, { stream, ctx, source, processor, active: true, raw: [], rawLen: 0, inflight: false, queue: [], failCount: 0, overlap: null, sampleRate: ctx.sampleRate || 48000 });
+    processor.onaudioprocess = event => handleCloudAudio(event.inputBuffer.getChannelData(0));
+    source.connect(processor);
+    processor.connect(ctx.destination); // required for the processor callback to fire; output is silent
+    state.voiceEngineActive = 'cloud';
+    state.following = true;
+    state.running = true;
+    elements.permissionCard.hidden = true;
+    setDiag(state.cloudLaunchNote || '云端识别已启动，等待说话…');
+    state.cloudLaunchNote = '';
+    updateControls();
+    wakeControls();
+    requestWakeLock();
+  } catch (error) {
+    if (session !== state.session) return;
+    if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) {
+      state.running = false;
+      elements.permissionCard.hidden = false;
+      setDiag('麦克风权限被拒绝');
+      showToast('需要麦克风权限才能使用云端识别', 3600);
+      updateControls();
+    } else {
+      fallbackFromCloud('麦克风不可用');
+    }
+  }
+}
+
+function fallbackFromCloud(reason) {
+  if (!state.running) return;
+  state.session += 1;
+  stopCloud();
+  state.voiceEngineActive = null;
+  state.vadLaunchNote = `云端识别不可用（${reason}）→ 已切换为音量跟随`;
+  setDiag(state.vadLaunchNote);
+  showToast('云端语音识别不可用，已切换为音量跟随', 4200);
+  startVad();
+}
+
 function startFollowEngine() {
   const pref = state.settings.voiceEngine;
+  const hasKey = !!(state.cloudKey || '').trim();
   if (pref === 'vad') { setDiag('使用音量跟随'); startVad(); return; }
+  if (pref === 'cloud') { setDiag('使用云端语音识别'); startCloud(); return; }
+  if (pref === 'auto' && hasKey) { setDiag('自动：云端语音识别'); startCloud(); return; }
   if (!SpeechRecognitionCtor) {
     if (pref === 'sr') {
       setMode('manual');
       showToast('此浏览器不支持语音识别，已切换到匀速滚动', 3600);
       beginRunning();
+      return;
+    }
+    if (hasKey) {
+      state.cloudLaunchNote = '浏览器不支持语音识别 → 云端语音识别';
+      setDiag(state.cloudLaunchNote);
+      startCloud();
       return;
     }
     setDiag('浏览器不支持语音识别 → 音量跟随');
@@ -693,6 +932,7 @@ function pauseSpeaking(releaseLock = true) {
   clearSrWatchdog();
   stopRecognition();
   stopVad();
+  stopCloud();
   state.voiceEngineActive = null;
   updateControls();
   elements.countdown.hidden = true;
@@ -751,6 +991,7 @@ function updateControls() {
   if (state.running) {
     if (!follow) elements.modeBadgeText.textContent = '匀速滚动中';
     else if (vadMode) elements.modeBadgeText.textContent = vadSpeaking ? '音量跟随中' : '正在聆听';
+    else if (follow && state.voiceEngineActive === 'cloud') elements.modeBadgeText.textContent = '云端识别中';
     else elements.modeBadgeText.textContent = state.following ? 'AI 正在跟随' : '正在启动语音';
   }
   else elements.modeBadgeText.textContent = state.progress >= 0.998 ? '已到稿末' : '已暂停';
@@ -941,6 +1182,10 @@ elements.focusPositionRange.addEventListener('input', event => { state.settings.
 elements.languageSelect.addEventListener('change', event => { state.settings.language = event.target.value; applySettings(); });
 elements.countdownSelect.addEventListener('change', event => { state.settings.countdown = Number(event.target.value); applySettings(); });
 if (elements.voiceEngineSelect) elements.voiceEngineSelect.addEventListener('change', event => { state.settings.voiceEngine = event.target.value; applySettings(); });
+if (elements.cloudKeyInput) elements.cloudKeyInput.addEventListener('input', event => {
+  state.cloudKey = event.target.value.trim();
+  try { localStorage.setItem('suisheng.cloud.key.v1', state.cloudKey); } catch { /* ignore */ }
+});
 elements.mirrorHBtn.addEventListener('click', () => { state.settings.mirrorH = !state.settings.mirrorH; applySettings(); });
 elements.mirrorVBtn.addEventListener('click', () => { state.settings.mirrorV = !state.settings.mirrorV; applySettings(); });
 $$('.theme-option').forEach(button => button.addEventListener('click', () => { state.settings.theme = button.dataset.theme; applySettings(); }));
@@ -1001,12 +1246,33 @@ function registerServiceWorker() {
   }
 }
 
+/* One-time key import via URL fragment (#mimo=<key>): fragments are never sent
+   to the server, so the key stays on the device and is stored in localStorage. */
+function importCloudKeyFromHash() {
+  const match = location.hash.match(/mimo=([^&]+)/);
+  if (!match) return;
+  try {
+    const key = decodeURIComponent(match[1]).trim();
+    if (/^sk-[A-Za-z0-9._-]{8,}$/.test(key)) {
+      state.cloudKey = key;
+      try { localStorage.setItem('suisheng.cloud.key.v1', key); } catch { /* ignore */ }
+      if (elements.cloudKeyInput) elements.cloudKeyInput.value = key;
+      state.settings.voiceEngine = 'cloud';
+      saveSettings();
+      applySettings();
+      showToast('已导入云端语音识别密钥，跟随引擎已设为云端识别', 4200);
+    }
+  } catch { /* ignore invalid fragment */ }
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+}
+
 /* Init */
 elements.scriptInput.value = state.text || '';
 updateEditorStats();
 clearTimeout(state.saveTimer);
 elements.saveState.textContent = '已自动保存';
 applySettings();
+importCloudKeyFromHash();
 updateNetworkBadge();
 updateControls();
 registerServiceWorker();
